@@ -1,5 +1,6 @@
 """End-to-end CLI and tokenizer tests for monolith."""
 
+import re
 from pathlib import Path
 
 import pyperclip
@@ -10,6 +11,13 @@ from monolith import tokenizer
 from monolith.cli import app
 
 runner = CliRunner()
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _invoke(args: list[str]) -> tuple[int, str]:
+    """Invoke the CLI and return `(exit_code, plain_output)` with ANSI stripped."""
+    result = runner.invoke(app, args)
+    return result.exit_code, _ANSI_RE.sub("", result.output)
 
 
 def _build_sample_repo(root: Path) -> Path:
@@ -40,8 +48,8 @@ def _build_sample_repo(root: Path) -> Path:
 
 
 def test_cli_help() -> None:
-    result = runner.invoke(app, ["--help"])
-    assert result.exit_code == 0
+    exit_code, output = _invoke(["--help"])
+    assert exit_code == 0
     for expected in (
         "--include",
         "--exclude",
@@ -52,22 +60,19 @@ def test_cli_help() -> None:
         "--no-copy",
         "--tree-only",
     ):
-        assert expected in result.output
+        assert expected in output
 
 
 def test_cli_end_to_end_summary_and_output_file(tmp_path: Path) -> None:
     repo = _build_sample_repo(tmp_path / "sample_repo")
     out_file = repo / "monolith.md"
 
-    result = runner.invoke(
-        app,
-        [str(repo), "--no-copy", "-o", str(out_file)],
-    )
+    exit_code, output = _invoke([str(repo), "--no-copy", "-o", str(out_file)])
 
-    assert result.exit_code == 0
-    assert "4 files" in result.output  # .gitignore, README.md, src/main.py, src/utils.ts
-    assert "Top 5 Largest Files" in result.output
-    assert "Skipped (--no-copy)" in result.output
+    assert exit_code == 0
+    assert "4 files" in output  # .gitignore, README.md, src/main.py, src/utils.ts
+    assert "Top 5 Largest Files" in output
+    assert "Skipped (--no-copy)" in output
     assert out_file.is_file()
 
     content = out_file.read_text(encoding="utf-8")
@@ -82,49 +87,39 @@ def test_cli_end_to_end_summary_and_output_file(tmp_path: Path) -> None:
     assert "package-lock.json" not in content
 
     # Running a second time with the same -o inside the repo must skip monolith.md itself
-    second_run = runner.invoke(
-        app,
-        [str(repo), "--no-copy", "-o", str(out_file)],
-    )
-    assert second_run.exit_code == 0
-    assert "4 files" in second_run.output
+    second_code, second_output = _invoke([str(repo), "--no-copy", "-o", str(out_file)])
+    assert second_code == 0
+    assert "4 files" in second_output
     assert "### `monolith.md`" not in out_file.read_text(encoding="utf-8")
 
 
 def test_cli_budget_exceeded_shows_warning_banner(tmp_path: Path) -> None:
     repo = _build_sample_repo(tmp_path / "budget_repo")
 
-    exceeded = runner.invoke(
-        app,
-        [str(repo), "--no-copy", "--budget", "10"],
-    )
-    assert exceeded.exit_code == 0
-    assert "BUDGET WARNING" in exceeded.output
-    assert "Token budget exceeded" in exceeded.output
-    assert "over limit" in exceeded.output
+    exceeded_code, exceeded_output = _invoke([str(repo), "--no-copy", "--budget", "10"])
+    assert exceeded_code == 0
+    assert "BUDGET WARNING" in exceeded_output
+    assert "Token budget exceeded" in exceeded_output
+    assert "over limit" in exceeded_output
 
-    within = runner.invoke(
-        app,
-        [str(repo), "--no-copy", "--budget", "50000"],
-    )
-    assert within.exit_code == 0
-    assert "BUDGET WARNING" not in within.output
-    assert "Token budget exceeded" not in within.output
+    within_code, within_output = _invoke([str(repo), "--no-copy", "--budget", "50000"])
+    assert within_code == 0
+    assert "BUDGET WARNING" not in within_output
+    assert "Token budget exceeded" not in within_output
 
 
 def test_cli_tree_only_mode(tmp_path: Path) -> None:
     repo = _build_sample_repo(tmp_path / "tree_repo")
     out_file = tmp_path / "tree.md"
 
-    result = runner.invoke(
-        app,
-        [str(repo), "--tree-only", "--no-copy", "-o", str(out_file)],
+    exit_code, output = _invoke(
+        [str(repo), "--tree-only", "--no-copy", "-o", str(out_file)]
     )
 
-    assert result.exit_code == 0
-    assert "Tree only" in result.output
-    assert "Directory Tree" in result.output
-    assert "Top 5 Largest Files" not in result.output
+    assert exit_code == 0
+    assert "Tree only" in output
+    assert "Directory Tree" in output
+    assert "Top 5 Largest Files" not in output
 
     md = out_file.read_text(encoding="utf-8")
     assert "## Directory Tree" in md
@@ -137,8 +132,7 @@ def test_cli_include_exclude_and_max_size(tmp_path: Path) -> None:
     (repo / "src" / "huge.py").write_text("a = 1\n" * 1000, encoding="utf-8")
     out_file = tmp_path / "filtered.md"
 
-    result = runner.invoke(
-        app,
+    exit_code, _ = _invoke(
         [
             str(repo),
             "--no-copy",
@@ -152,10 +146,10 @@ def test_cli_include_exclude_and_max_size(tmp_path: Path) -> None:
             "1",
             "-o",
             str(out_file),
-        ],
+        ]
     )
 
-    assert result.exit_code == 0
+    assert exit_code == 0
     md = out_file.read_text(encoding="utf-8")
     assert "### `src/main.py`" in md
     assert "### `src/utils.ts`" not in md
@@ -172,9 +166,9 @@ def test_cli_clipboard_copy_success_and_headless_safety(
     copied: list[str] = []
     monkeypatch.setattr(pyperclip, "copy", lambda text: copied.append(text))
 
-    ok_result = runner.invoke(app, [str(repo), "--copy"])
-    assert ok_result.exit_code == 0
-    assert "Copied" in ok_result.output
+    ok_code, ok_output = _invoke([str(repo), "--copy"])
+    assert ok_code == 0
+    assert "Copied" in ok_output
     assert len(copied) == 1
     assert "# Project: clip_repo" in copied[0]
 
@@ -183,11 +177,11 @@ def test_cli_clipboard_copy_success_and_headless_safety(
 
     monkeypatch.setattr(pyperclip, "copy", _fail_copy)
 
-    headless_result = runner.invoke(app, [str(repo), "--copy"])
-    assert headless_result.exit_code == 0
-    assert "Unavailable" in headless_result.output
-    assert "Warning:" in headless_result.output
-    assert "No clipboard mechanism available" in headless_result.output
+    headless_code, headless_output = _invoke([str(repo), "--copy"])
+    assert headless_code == 0
+    assert "Unavailable" in headless_output
+    assert "Warning:" in headless_output
+    assert "No clipboard mechanism available" in headless_output
 
 
 def test_tokenizer_offline_fallback_and_tiktoken_path(
@@ -215,14 +209,18 @@ def test_tokenizer_offline_fallback_and_tiktoken_path(
 
 
 def test_cli_invalid_arguments_exit_nonzero(tmp_path: Path) -> None:
-    missing = runner.invoke(app, [str(tmp_path / "missing"), "--no-copy"])
-    assert missing.exit_code == 1
-    assert "Error:" in missing.output
+    missing_code, missing_output = _invoke([str(tmp_path / "missing"), "--no-copy"])
+    assert missing_code == 1
+    assert "Error:" in missing_output
 
-    neg_size = runner.invoke(app, [str(tmp_path), "--max-size", "-1", "--no-copy"])
-    assert neg_size.exit_code == 1
-    assert "--max-size" in neg_size.output
+    neg_size_code, neg_size_output = _invoke(
+        [str(tmp_path), "--max-size", "-1", "--no-copy"]
+    )
+    assert neg_size_code == 1
+    assert "--max-size" in neg_size_output
 
-    neg_budget = runner.invoke(app, [str(tmp_path), "--budget", "-5", "--no-copy"])
-    assert neg_budget.exit_code == 1
-    assert "--budget" in neg_budget.output
+    neg_budget_code, neg_budget_output = _invoke(
+        [str(tmp_path), "--budget", "-5", "--no-copy"]
+    )
+    assert neg_budget_code == 1
+    assert "--budget" in neg_budget_output
